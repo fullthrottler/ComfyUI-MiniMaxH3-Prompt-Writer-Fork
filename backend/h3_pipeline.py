@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import mimetypes
+import re
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -131,7 +132,7 @@ def _messages(
 def _audit(
     prompt: str,
     assembled: dict[str, Any],
-) -> tuple[dict[str, Any], set[str], str, float | None, bool]:
+) -> tuple[dict[str, Any], set[str], set[str], str, float | None, bool]:
     duration_seconds = assembled["input"].get("duration_seconds")
     intent_text = assembled["input"].get("creative_brief") or "\n".join(
         str(assembled["input"].get(key, "")) for key in ("current_prompt", "instruction")
@@ -143,14 +144,23 @@ def _audit(
         duration_seconds,
         camera_structure_allowed,
     )
+    manifest_assets = assembled["input"].get("media_manifest", {}).get("assets", [])
+    allowed_reference_tags = {
+        asset["reference"]
+        for asset in manifest_assets
+        if assembled["input"]["mode"] == "Reference" and asset.get("reference")
+    }
+    explicitly_requested_audio_tags = set(re.findall(r"<Audio [1-9]\d*>", intent_text))
     expected_reference_tags = {
         asset["reference"]
-        for asset in assembled["input"].get("media_manifest", {}).get("assets", [])
-        if assembled["input"]["mode"] == "Reference" and asset.get("reference")
+        for asset in manifest_assets
+        if assembled["input"]["mode"] == "Reference"
+        and asset.get("reference")
+        and (asset.get("type") != "audio" or asset["reference"] in explicitly_requested_audio_tags)
     }
     actual_reference_tags = reference_tags(prompt)
     missing_reference_tags = sorted(expected_reference_tags - actual_reference_tags)
-    unexpected_reference_tags = sorted(actual_reference_tags - expected_reference_tags)
+    unexpected_reference_tags = sorted(actual_reference_tags - allowed_reference_tags)
     has_unexpected_audio_task = unexpected_audio_task(result.get("task_label"), expected_reference_tags)
     constraint_violations = explicit_constraint_violations(intent_text, prompt)
     if assembled["input"]["mode"] == "Reference":
@@ -165,7 +175,7 @@ def _audit(
             or has_unexpected_audio_task
             or constraint_violations
         )
-    return result, expected_reference_tags, intent_text, duration_seconds, camera_structure_allowed
+    return result, expected_reference_tags, allowed_reference_tags, intent_text, duration_seconds, camera_structure_allowed
 
 
 def validate_media_capabilities(model_info: dict[str, Any], assembled: dict[str, Any]) -> None:
@@ -250,7 +260,7 @@ def run_h3_pipeline(
         raise ModelError("EMPTY_GENERATION", "The model did not produce a final prompt.")
 
     prompt = final_text(text)
-    initial_audit, expected_reference_tags, intent_text, duration_seconds, camera_structure_allowed = _audit(
+    initial_audit, expected_reference_tags, allowed_reference_tags, intent_text, duration_seconds, camera_structure_allowed = _audit(
         prompt,
         assembled,
     )
@@ -276,6 +286,7 @@ def run_h3_pipeline(
                 failed_checks,
                 expected_reference_tags,
                 duration_seconds,
+                allowed_reference_tags,
             )
         else:
             format_repair_method = "narrow text correction"
@@ -285,6 +296,7 @@ def run_h3_pipeline(
                 failed_checks,
                 expected_reference_tags,
                 duration_seconds,
+                allowed_reference_tags,
             )
         if is_cancelled():
             raise ModelError("GENERATION_CANCELLED", "Generation was cancelled before prompt correction.")
@@ -309,7 +321,7 @@ def run_h3_pipeline(
         )
         repaired_tags = reference_tags(repaired)
         repaired_audit["missing_reference_tags"] = sorted(expected_reference_tags - repaired_tags)
-        repaired_audit["unexpected_reference_tags"] = sorted(repaired_tags - expected_reference_tags)
+        repaired_audit["unexpected_reference_tags"] = sorted(repaired_tags - allowed_reference_tags)
         repaired_audit["unexpected_audio_task"] = unexpected_audio_task(
             repaired_audit.get("task_label"), expected_reference_tags
         )
@@ -321,7 +333,7 @@ def run_h3_pipeline(
             or repaired_audit["unexpected_audio_task"]
             or repaired_audit["explicit_constraint_violations"]
         )
-        repair_tags_match = repaired_tags == expected_reference_tags
+        repair_tags_match = expected_reference_tags <= repaired_tags <= allowed_reference_tags
         dialogue_preserved = dialogue_lines(repaired) == dialogue_lines(prompt)
         if (
             repaired

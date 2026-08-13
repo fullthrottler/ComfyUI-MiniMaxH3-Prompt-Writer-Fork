@@ -2,6 +2,7 @@ import unittest
 from unittest.mock import patch
 
 from backend.models.contract import ModelError
+from backend.h3_pipeline import _audit
 from backend.models.gguf_backend import GGUFBackend
 
 
@@ -21,7 +22,11 @@ def reference_prompt(word_count: int, *, include_soundscape: bool = True) -> str
 def reference_manifest(*references: str) -> dict:
     return {
         "assets": [
-            {"id": f"asset-{index}", "type": "image", "reference": reference}
+            {
+                "id": f"asset-{index}",
+                "type": "audio" if reference.startswith("<Audio ") else "video" if reference.startswith("<Video ") else "image",
+                "reference": reference,
+            }
             for index, reference in enumerate(references, 1)
         ]
     }
@@ -116,6 +121,45 @@ def model_info():
 
 
 class GenerationCharacterizationTests(unittest.TestCase):
+    def test_unmentioned_uploaded_audio_is_allowed_but_not_required_by_audit(self):
+        assembled = {
+            "input": {
+                "mode": "Reference",
+                "duration_seconds": 10,
+                "creative_brief": "Use Picture 1 for the character. The uploaded audio needs no role.",
+                "media_manifest": reference_manifest("<Picture 1>", "<Audio 1>", "<Audio 2>"),
+            },
+        }
+        without_audio, required, allowed, *_ = _audit(reference_prompt(340), assembled)
+        with_optional_audio, *_ = _audit(reference_prompt(340).replace(
+            "<Subject 1> comes from <Picture 1>.",
+            "<Subject 1> comes from <Picture 1>. <Audio 1> is available.",
+        ), assembled)
+
+        self.assertEqual(required, {"<Picture 1>"})
+        self.assertEqual(allowed, {"<Picture 1>", "<Audio 1>", "<Audio 2>"})
+        self.assertEqual(without_audio["missing_reference_tags"], [])
+        self.assertFalse(without_audio["repair_required"])
+        self.assertEqual(with_optional_audio["unexpected_reference_tags"], [])
+
+    def test_only_exact_canonical_audio_tag_in_brief_is_required(self):
+        base_input = {
+            "mode": "Reference",
+            "duration_seconds": 10,
+            "media_manifest": reference_manifest("<Picture 1>", "<Video 1>", "<Audio 1>"),
+        }
+        natural, natural_required, *_ = _audit(reference_prompt(340), {
+            "input": {**base_input, "creative_brief": "Use audio 1, первое аудио, and the voice reference."},
+        })
+        canonical, canonical_required, *_ = _audit(reference_prompt(340), {
+            "input": {**base_input, "creative_brief": "Use <Audio 1> as voice timbre."},
+        })
+
+        self.assertEqual(natural_required, {"<Picture 1>", "<Video 1>"})
+        self.assertEqual(natural["missing_reference_tags"], ["<Video 1>"])
+        self.assertEqual(canonical_required, {"<Picture 1>", "<Video 1>", "<Audio 1>"})
+        self.assertEqual(canonical["missing_reference_tags"], ["<Audio 1>", "<Video 1>"])
+
     def test_non_thinking_length_response_is_rejected_instead_of_returned_truncated(self):
         backend = _CharacterizedBackend([
             response("subject_definitions:\n<Subject 1> is", prompt_tokens=10, completion_tokens=1, finish_reason="length"),
@@ -350,7 +394,7 @@ class GenerationCharacterizationTests(unittest.TestCase):
         repair_messages = backend.chat_handler.calls[1]["messages"]
         self.assertEqual(repair_messages[:2], original_multimodal_messages)
         self.assertEqual(repair_messages[2], {"role": "assistant", "content": initial})
-        self.assertIn("missing reference tags: <Picture 2>", repair_messages[3]["content"])
+        self.assertIn("generated draft is missing required reference tags: <Picture 2>", repair_messages[3]["content"])
         self.assertEqual(
             sum(part.get("type") == "image_url" for part in repair_messages[1]["content"]),
             2,
