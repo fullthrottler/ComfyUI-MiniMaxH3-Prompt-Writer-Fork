@@ -152,7 +152,10 @@ def _audit(
         for asset in manifest_assets
         if assembled["input"]["mode"] == "Reference" and asset.get("reference")
     }
-    explicitly_requested_audio_tags = set(re.findall(r"<Audio [1-9]\d*>", intent_text))
+    explicitly_requested_audio_tags = _required_audio_reference_tags(
+        str(assembled["input"].get("creative_brief", "")),
+        str(assembled["input"].get("instruction", "")),
+    )
     expected_reference_tags = {
         asset["reference"]
         for asset in manifest_assets
@@ -178,6 +181,27 @@ def _audit(
             or constraint_violations
         )
     return result, expected_reference_tags, allowed_reference_tags, intent_text, duration_seconds, camera_structure_allowed
+
+
+_AUDIO_REFERENCE_TAG = re.compile(r"<Audio [1-9]\d*>")
+_AUDIO_REMOVAL_DIRECTIVE = re.compile(
+    r"\b(?:remove|delete|drop|omit|exclude)\b"
+    r"|\b(?:do not|don't|stop)\s+(?:use|using)\b"
+    r"|\b(?:убери|уберите|удали|удалите|исключи|исключите)\b"
+    r"|\bне\s+использ(?:уй|уйте)\b",
+    re.IGNORECASE,
+)
+
+
+def _required_audio_reference_tags(creative_brief: str, instruction: str) -> set[str]:
+    required = set(_AUDIO_REFERENCE_TAG.findall(creative_brief))
+    for fragment in re.split(r"[\n.!?;]+|\bbut\b|\bно\b", instruction, flags=re.IGNORECASE):
+        tags = set(_AUDIO_REFERENCE_TAG.findall(fragment))
+        if _AUDIO_REMOVAL_DIRECTIVE.search(fragment):
+            required.difference_update(tags)
+        else:
+            required.update(tags)
+    return required
 
 
 def validate_media_capabilities(model_info: dict[str, Any], assembled: dict[str, Any]) -> None:

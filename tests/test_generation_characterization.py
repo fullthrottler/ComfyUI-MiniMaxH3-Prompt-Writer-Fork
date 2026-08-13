@@ -179,6 +179,48 @@ class GenerationCharacterizationTests(unittest.TestCase):
         self.assertEqual(audit["missing_reference_tags"], ["<Audio 1>"])
         self.assertIn("Use <Audio 1> as the voice reference.", intent_text)
 
+    def test_refine_can_remove_audio_tag_present_only_in_current_prompt(self):
+        current_prompt = reference_prompt(340).replace(
+            "<Subject 1> comes from <Picture 1>.",
+            "<Subject 1> comes from <Picture 1>. <Audio 1> is its voice reference.",
+        )
+        assembled = {
+            "input": {
+                "mode": "Reference",
+                "duration_seconds": 10,
+                "creative_brief": "Use Picture 1 for the character.",
+                "current_prompt": current_prompt,
+                "instruction": "Remove <Audio 1> from the prompt.",
+                "media_manifest": reference_manifest("<Picture 1>", "<Audio 1>"),
+            },
+        }
+
+        audit, required, allowed, *_ = _audit(reference_prompt(340), assembled)
+
+        self.assertEqual(required, {"<Picture 1>"})
+        self.assertEqual(allowed, {"<Picture 1>", "<Audio 1>"})
+        self.assertEqual(audit["missing_reference_tags"], [])
+        self.assertFalse(audit["repair_required"])
+
+    def test_refine_new_exact_audio_tag_is_required_when_current_prompt_omits_it(self):
+        assembled = {
+            "input": {
+                "mode": "Reference",
+                "duration_seconds": 10,
+                "creative_brief": "Use Picture 1 for the character.",
+                "current_prompt": reference_prompt(340),
+                "instruction": "Add <Audio 1> as the voice reference.",
+                "media_manifest": reference_manifest("<Picture 1>", "<Audio 1>"),
+            },
+        }
+
+        audit, required, allowed, *_ = _audit(reference_prompt(340), assembled)
+
+        self.assertEqual(required, {"<Picture 1>", "<Audio 1>"})
+        self.assertEqual(allowed, {"<Picture 1>", "<Audio 1>"})
+        self.assertEqual(audit["missing_reference_tags"], ["<Audio 1>"])
+        self.assertTrue(audit["repair_required"])
+
     def test_refine_pipeline_repairs_audio_required_only_by_exact_instruction_tag(self):
         first_draft = reference_prompt(340)
         repaired = first_draft.replace(
