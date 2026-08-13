@@ -160,6 +160,62 @@ class GenerationCharacterizationTests(unittest.TestCase):
         self.assertEqual(canonical_required, {"<Picture 1>", "<Video 1>", "<Audio 1>"})
         self.assertEqual(canonical["missing_reference_tags"], ["<Audio 1>", "<Video 1>"])
 
+    def test_refine_instruction_exact_audio_tag_becomes_required_audit_intent(self):
+        assembled = {
+            "input": {
+                "mode": "Reference",
+                "duration_seconds": 10,
+                "creative_brief": "Use Picture 1 for the character.",
+                "current_prompt": reference_prompt(340),
+                "instruction": "Use <Audio 1> as the voice reference.",
+                "media_manifest": reference_manifest("<Picture 1>", "<Audio 1>"),
+            },
+        }
+
+        audit, required, allowed, intent_text, *_ = _audit(reference_prompt(340), assembled)
+
+        self.assertEqual(required, {"<Picture 1>", "<Audio 1>"})
+        self.assertEqual(allowed, {"<Picture 1>", "<Audio 1>"})
+        self.assertEqual(audit["missing_reference_tags"], ["<Audio 1>"])
+        self.assertIn("Use <Audio 1> as the voice reference.", intent_text)
+
+    def test_refine_pipeline_repairs_audio_required_only_by_exact_instruction_tag(self):
+        first_draft = reference_prompt(340)
+        repaired = first_draft.replace(
+            "<Subject 1> comes from <Picture 1>.",
+            "<Subject 1> comes from <Picture 1>. <Audio 1> is its voice reference.",
+        )
+        backend = _CharacterizedBackend([
+            response(first_draft, prompt_tokens=100, completion_tokens=80),
+            response(repaired, prompt_tokens=120, completion_tokens=90),
+        ])
+        assembled = {
+            "messages": [{"role": "user", "content": "Rewrite the prompt."}],
+            "media_inputs": [],
+            "input": {
+                "mode": "Reference",
+                "duration_seconds": 10,
+                "creative_brief": "Use Picture 1 for the character.",
+                "current_prompt": first_draft,
+                "instruction": "Use <Audio 1> as the voice reference.",
+                "media_manifest": reference_manifest("<Picture 1>", "<Audio 1>"),
+            },
+        }
+
+        result = backend.generate(
+            model_info(),
+            assembled,
+            "characterization-session",
+            thinking=False,
+            seed=None,
+            unload_after=False,
+            runtime_plan=runtime_plan(),
+        )
+
+        self.assertTrue(result["format_repair_applied"])
+        self.assertIn("generated draft is missing required reference tags: <Audio 1>", result["format_repair_reason"])
+        self.assertIn("<Audio 1>", result["prompt"])
+
     def test_non_thinking_length_response_is_rejected_instead_of_returned_truncated(self):
         backend = _CharacterizedBackend([
             response("subject_definitions:\n<Subject 1> is", prompt_tokens=10, completion_tokens=1, finish_reason="length"),

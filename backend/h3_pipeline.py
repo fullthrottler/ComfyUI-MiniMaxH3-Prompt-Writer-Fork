@@ -134,8 +134,10 @@ def _audit(
     assembled: dict[str, Any],
 ) -> tuple[dict[str, Any], set[str], set[str], str, float | None, bool]:
     duration_seconds = assembled["input"].get("duration_seconds")
-    intent_text = assembled["input"].get("creative_brief") or "\n".join(
-        str(assembled["input"].get(key, "")) for key in ("current_prompt", "instruction")
+    intent_text = "\n".join(
+        str(assembled["input"].get(key, ""))
+        for key in ("creative_brief", "current_prompt", "instruction")
+        if assembled["input"].get(key)
     )
     camera_structure_allowed = camera_structure_requested(intent_text)
     result = audit_prompt(
