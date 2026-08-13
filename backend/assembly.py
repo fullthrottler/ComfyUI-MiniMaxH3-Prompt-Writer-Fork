@@ -57,7 +57,7 @@ def _validate_reference_tags(brief: str, manifest: dict[str, Any], mode: str) ->
         tag = missing[0]
         raise AssemblyError(
             "REFERENCE_NOT_FOUND",
-            f"{tag} doesn't exist. Add the reference or remove it from the Creative Brief.",
+            f"{tag} doesn't exist. Add the reference or remove the tag from the Creative Brief.",
             {"reference": tag},
         )
 

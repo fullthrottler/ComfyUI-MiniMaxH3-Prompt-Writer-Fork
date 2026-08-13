@@ -97,7 +97,7 @@ class AssemblyReferenceManifestTests(unittest.TestCase):
                     assemble_request(self.body(brief))
                 self.assertEqual(raised.exception.code, "REFERENCE_NOT_FOUND")
                 self.assertEqual(raised.exception.details, {"reference": expected})
-                self.assertEqual(raised.exception.message, f"{expected} doesn't exist. Add the reference or remove it from the Creative Brief.")
+                self.assertEqual(raised.exception.message, f"{expected} doesn't exist. Add the reference or remove the tag from the Creative Brief.")
 
     def test_natural_language_reference_mentions_are_not_interpreted_as_tags(self):
         with patch("backend.assembly.STORE.manifest", return_value=self.manifest()):
