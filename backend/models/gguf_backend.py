@@ -11,6 +11,55 @@ from ..runtime_diagnostics import cached_gguf_runtime_diagnostics
 from .contract import ModelError
 
 
+def _create_chat_handler(model_info: dict[str, Any]) -> Any:
+    arch = str(model_info.get("architecture") or "").lower()
+    name = str(model_info.get("name") or "").lower()
+    projector = model_info.get("projector")
+    if not projector:
+        return None
+
+    import llama_cpp.llama_chat_format as lcf
+
+    handler_cls = None
+    if "gemma4" in arch or "gemma-4" in name or "gemma4" in name:
+        handler_cls = getattr(lcf, "Gemma4ChatHandler", None)
+    elif "gemma3" in arch or "gemma-3" in name or "gemma3" in name:
+        handler_cls = getattr(lcf, "Gemma3ChatHandler", None)
+    elif (
+        arch in ("qwen35", "qwen35moe", "qwen3vl")
+        or "qwen3" in name
+        or "qwen-3" in name
+        or "qwen3.5" in name
+        or "qwen3.6" in name
+    ):
+        handler_cls = getattr(lcf, "Qwen35ChatHandler", None) or getattr(lcf, "Qwen3VLChatHandler", None)
+    elif arch in ("qwen25vl", "qwen2vl") or "qwen2.5-vl" in name or "qwen2-vl" in name:
+        handler_cls = getattr(lcf, "Qwen25VLChatHandler", None)
+    elif "llava" in arch or "llava" in name:
+        handler_cls = getattr(lcf, "Llava15ChatHandler", None) or getattr(lcf, "Llava16ChatHandler", None)
+    elif "minicpm" in arch or "minicpm" in name:
+        handler_cls = getattr(lcf, "MiniCPMv45ChatHandler", None) or getattr(lcf, "MiniCPMv26ChatHandler", None)
+
+    if handler_cls is None:
+        for candidate_name in ("MTMDChatHandler", "Gemma4ChatHandler", "Llava15ChatHandler"):
+            candidate = getattr(lcf, candidate_name, None)
+            if candidate is not None:
+                handler_cls = candidate
+                break
+
+    if handler_cls is None:
+        raise ModelError(
+            "CHAT_HANDLER_UNAVAILABLE",
+            f"No suitable multimodal ChatHandler found in llama-cpp-python for architecture: {arch or name}",
+        )
+
+    return handler_cls(
+        clip_model_path=projector,
+        verbose=False,
+        use_gpu=True,
+    )
+
+
 class GGUFBackend:
     def __init__(self) -> None:
         self.model = None
@@ -106,13 +155,7 @@ class GGUFBackend:
                 "verbose": False,
             }
             if not text_only:
-                from llama_cpp.llama_chat_format import Gemma4ChatHandler
-
-                self.chat_handler = Gemma4ChatHandler(
-                    clip_model_path=model_info["projector"],
-                    verbose=False,
-                    use_gpu=True,
-                )
+                self.chat_handler = _create_chat_handler(model_info)
                 llama_options["chat_handler"] = self.chat_handler
             self.model = Llama(**llama_options)
             self.model_id = model_info["id"]
@@ -203,11 +246,17 @@ class GGUFBackend:
                     }
                     if text_only:
                         return self.model.create_chat_completion(**options)
-                    return self.chat_handler(
-                        llama=self.model,
-                        enable_thinking=thinking,
-                        **options,
-                    )
+                    try:
+                        return self.chat_handler(
+                            llama=self.model,
+                            enable_thinking=thinking,
+                            **options,
+                        )
+                    except TypeError:
+                        return self.chat_handler(
+                            llama=self.model,
+                            **options,
+                        )
 
                 result = run_h3_pipeline(
                     model_info,

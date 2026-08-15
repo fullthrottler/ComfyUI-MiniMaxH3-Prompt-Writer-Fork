@@ -146,6 +146,31 @@ class ModelDiscoveryTests(unittest.TestCase):
                 "incomplete_models": 0,
             })
 
+    def test_qwen_model_with_projector_has_image_capability(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "Qwen3.6-27B-Q6_K.gguf").touch()
+            (root / "mmproj-BF16.gguf").touch()
+
+            models = self.discover(root)
+
+            self.assertEqual(len(models), 1)
+            self.assertEqual(models[0]["architecture"], "qwen35")
+            self.assertTrue(models[0]["capabilities"]["images"])
+            self.assertTrue(models[0]["capabilities"]["video_frames"])
+            self.assertTrue(models[0]["thinking"])
+
+    def test_text_only_model_without_projector_lacks_image_capability(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "Mistral-7B-Instruct-v0.3.gguf").touch()
+
+            models = self.discover(root)
+
+            self.assertEqual(len(models), 1)
+            self.assertIsNone(models[0]["capabilities"]["images"])
+            self.assertIsNone(models[0]["capabilities"]["video_frames"])
+
 
 if __name__ == "__main__":
     unittest.main()
